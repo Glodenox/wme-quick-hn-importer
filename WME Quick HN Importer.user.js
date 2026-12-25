@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Quick HN Importer
 // @namespace    http://www.wazebelgium.be/
-// @version      2.1.6
+// @version      2.2.0
 // @description  Quickly add house numbers based on open data sources of house numbers
 // @author       Tom 'Glodenox' Puttemans
 // @include      /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor.*$/
@@ -23,7 +23,7 @@ let wmeSDK;
 const LAYER_NAME = 'Quick HN importer';
 const SHORTCUT_ID = 'quickhnimportercomplete';
 (unsafeWindow || window).SDK_INITIALIZED.then(() => {
-  wmeSDK = getWmeSdk({ scriptId: "quick-hn-importer", scriptName: "Quick HN Importer"});
+  wmeSDK = getWmeSdk({ scriptId: "quick-hn-importer", scriptName: "Quick HN Importer", mode: "async" });
   wmeSDK.Events.once({ eventName: "wme-ready" }).then(init);
 });
 
@@ -44,7 +44,7 @@ let Messages = function() {
   container.style.pointerEvents = 'none';
 
   return {
-    init: () => wmeSDK.Map.getMapViewportElement().appendChild(container),
+    init: async () => (await wmeSDK.Map.getMapViewportElement()).appendChild(container),
     add: (id, innerHTML, approximateSize) => {
       let message = document.createElement('div');
       message.style.margin = '5px auto';
@@ -75,30 +75,30 @@ Messages.add('autocomplete', '⭐ <span class="qhni-number"></span> missing hous
 let Shortcut = function() {
   const SHORTCUT_ID = "QuickHNImporterAutocomplete";
   let added = false;
-  let callback = () => {
-    autocompleteFeatures.forEach(feature => {
+  let callback = async () => {
+    for (let feature of autocompleteFeatures) {
       // Try to find nearest segment with name match to latch to
-      let nearestSegment = findNearestSegment(feature, true);
+      let nearestSegment = await findNearestSegment(feature, true);
       if (!nearestSegment) {
-        nearestSegment = findNearestSegment(feature, false);
+        nearestSegment = await findNearestSegment(feature, false);
       }
       // Store house number
-      wmeSDK.DataModel.HouseNumbers.addHouseNumber({
+      await wmeSDK.DataModel.HouseNumbers.addHouseNumber({
         number: feature.properties.number,
         point: feature.geometry,
         segmentId: nearestSegment.id
       });
       // Add to streetNumbers
-      let nameMatches = wmeSDK.DataModel.Streets.getAll().filter(street => street.name.toLowerCase() == feature.properties.street.toLowerCase()).length > 0;
+      let nameMatches = (await wmeSDK.DataModel.Streets.getAll()).filter(street => street.name.toLowerCase() == feature.properties.street.toLowerCase()).length > 0;
       if (nameMatches) {
         if (!streetNumbers.has(feature.properties.street.toLowerCase())) {
           streetNumbers.set(feature.properties.street.toLowerCase(), new Set());
         }
         streetNumbers.get(feature.properties.street.toLowerCase()).add(simplifyNumber(feature.properties.number));
       }
-    });
+    }
     Messages.hide('autocomplete');
-    wmeSDK.Map.redrawLayer({ layerName: LAYER_NAME });
+    await wmeSDK.Map.redrawLayer({ layerName: LAYER_NAME });
   };
   return {
     activate: () => {
@@ -193,10 +193,11 @@ let Repository = function() {
         return false;
       });
     },
-    cull: () => {
+    cull: async () => {
+      let mapCenter = Object.values(await wmeSDK.Map.getMapCenter());
       groups.forEach((col, xIndex) => {
         col.forEach((row, yIndex) => {
-          if (turf.distance(toCoord(xIndex, yIndex), Object.values(wmeSDK.Map.getMapCenter())) > 1) {
+          if (turf.distance(toCoord(xIndex, yIndex), mapCenter) > 1) {
             row.forEach((feature) => {
               wmeSDK.Map.removeFeatureFromLayer({
                 layerName: LAYER_NAME,
@@ -380,10 +381,10 @@ Repository.addSource((left, bottom, right, top) => {
   });
 });
 
-function init() {
-  Messages.init();
+async function init() {
+  await Messages.init();
 
-  previousCenterLocation = Object.values(wmeSDK.Map.getMapCenter());
+  previousCenterLocation = Object.values(await wmeSDK.Map.getMapCenter());
 
   // Fix OpenLayers bug where the title tag isn't included in square polygons
   let svgRootContainer = document.querySelector("#WazeMap svg[id*='RootContainer']");
@@ -403,7 +404,7 @@ function init() {
       subtree: true,
     });
   }
-  wmeSDK.Map.addLayer({
+  await wmeSDK.Map.addLayer({
     layerName: LAYER_NAME,
     styleContext: {
       fillColor: ({ feature }) => feature.properties && !streetNames.has(feature.properties.street.toLowerCase()) ? '#bb3333' : (selectedStreetNames.includes(feature.properties.street.toLowerCase()) ? '#99ee99' : '#fb9c4f'),
@@ -433,7 +434,7 @@ function init() {
       }
     ]
   });
-  wmeSDK.Map.setLayerVisibility({ layerName: LAYER_NAME, visibility: false });
+  await wmeSDK.Map.setLayerVisibility({ layerName: LAYER_NAME, visibility: false });
   wmeSDK.Events.trackLayerEvents({ layerName: LAYER_NAME });
 
   wmeSDK.Events.trackLayerEvents({ "layerName": "house_numbers" });
@@ -443,54 +444,54 @@ function init() {
   });
   wmeSDK.Events.on({
     eventName: "wme-map-move-end",
-    eventHandler: () => {
+    eventHandler: async () => {
       updateLayer();
-      let currentLocation = Object.values(wmeSDK.Map.getMapCenter());
+      let currentLocation = Object.values(await wmeSDK.Map.getMapCenter());
       // Check for any data removal when we're a good distance away
       if (turf.distance(currentLocation, previousCenterLocation) > 1) {
         previousCenterLocation = currentLocation;
-        Repository.cull();
+        await Repository.cull();
       }
     }
   });
 
   wmeSDK.Events.on({
     eventName: "wme-layer-feature-clicked",
-    eventHandler: (clickEvent) => {
+    eventHandler: async (clickEvent) => {
       let feature = Repository.getFeatureById(clickEvent.featureId);
       if (streetNumbers.has(feature.properties.street.toLowerCase()) && streetNumbers.get(feature.properties.street.toLowerCase()).has(simplifyNumber(feature.properties.number))) {
         return;
       }
       // Try to find nearest segment with name match to latch to
-      let nearestSegment = findNearestSegment(feature, true);
+      let nearestSegment = await findNearestSegment(feature, true);
       if (!nearestSegment) {
-        nearestSegment = findNearestSegment(feature, false);
-        let nearestStreetName = wmeSDK.DataModel.Streets.getById({ streetId: nearestSegment.primaryStreetId })?.name;
+        nearestSegment = await findNearestSegment(feature, false);
+        let nearestStreetName = (await wmeSDK.DataModel.Streets.getById({ streetId: nearestSegment.primaryStreetId }))?.name;
         if (!confirm(`Street name "${feature.properties.street}" could not be found. Do you want to add this number to "${nearestStreetName}"?`)) {
           return;
         }
       }
-      wmeSDK.Editing.setSelection({
+      await wmeSDK.Editing.setSelection({
         selection: {
           ids: [ nearestSegment.id ],
           objectType: "segment"
         }
       });
       // Store house number
-      wmeSDK.DataModel.HouseNumbers.addHouseNumber({
+      await wmeSDK.DataModel.HouseNumbers.addHouseNumber({
         number: feature.properties.number,
         point: feature.geometry,
         segmentId: nearestSegment.id
       });
       // Add to streetNumbers
-      let nameMatches = wmeSDK.DataModel.Streets.getAll().filter(street => street.name.toLowerCase() == feature.properties.street.toLowerCase()).length > 0;
+      let nameMatches = (await wmeSDK.DataModel.Streets.getAll()).filter(street => street.name.toLowerCase() == feature.properties.street.toLowerCase()).length > 0;
       if (nameMatches) {
         if (!streetNumbers.has(feature.properties.street.toLowerCase())) {
           streetNumbers.set(feature.properties.street.toLowerCase(), new Set());
         }
         streetNumbers.get(feature.properties.street.toLowerCase()).add(simplifyNumber(feature.properties.number));
       }
-      wmeSDK.Map.redrawLayer({ layerName: LAYER_NAME });
+      await wmeSDK.Map.redrawLayer({ layerName: LAYER_NAME });
     }
   });
   /* TODO: report that houseNumberId is pretty much useless as there is no way to retrieve a house number somewhere
@@ -507,14 +508,16 @@ function init() {
     eventHandler: updateSelectedStreets
   });
   updateSelectedStreets();
-  function updateSelectedStreets() {
-    let segmentSelection = wmeSDK.Editing.getSelection();
+  async function updateSelectedStreets() {
+    let segmentSelection = await wmeSDK.Editing.getSelection();
     if (!segmentSelection || segmentSelection.objectType != 'segment' || segmentSelection.ids.length == 0) {
       selectedStreetNames = [];
     } else {
       let streetIds = [];
-      segmentSelection.ids.map((segmentId) => wmeSDK.DataModel.Segments.getById({ segmentId: segmentId })).filter(x => x).forEach((segment) => streetIds.push(segment.primaryStreetId, ...segment.alternateStreetIds));
-      selectedStreetNames = streetIds.filter(x => x).map((streetId) => wmeSDK.DataModel.Streets.getById({ streetId: streetId })?.name.toLowerCase()).filter(x => x);
+      let segments = await Promise.all(segmentSelection.ids.map(async (segmentId) => await wmeSDK.DataModel.Segments.getById({ segmentId: segmentId })));
+      segments.filter(x => x).forEach((segment) => streetIds.push(segment.primaryStreetId, ...segment.alternateStreetIds));
+      let streetNamesList = await Promise.all(streetIds.filter(x => x).map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId }))?.name.toLowerCase()));
+      selectedStreetNames = streetNamesList.filter(x => x);
     }
     updateLayer();
   }
@@ -524,50 +527,53 @@ function init() {
   wmeSDK.Events.trackDataModelEvents({ dataModelName: "streets" });
   wmeSDK.Events.on({
     eventName: "wme-data-model-objects-added",
-    eventHandler: (eventData) => {
+    eventHandler: async (eventData) => {
       if (eventData.dataModelName == "segmentHouseNumbers") {
-        eventData.objectIds.forEach(segmentHouseNumber => {
+        for (let segmentHouseNumber of eventData.objectIds) {
           // Ignore IDs received when adding a house number
           if (Number.isInteger(segmentHouseNumber)) {
-            return;
+            continue;
           }
           let segmentId = segmentHouseNumber.substring(0, segmentHouseNumber.indexOf("/"));
           let houseNumber = segmentHouseNumber.substring(segmentId.length + 1);
-          let segment = wmeSDK.DataModel.Segments.getById({ segmentId: Number(segmentId) });
+          let segment = await wmeSDK.DataModel.Segments.getById({ segmentId: Number(segmentId) });
           if (!segment) {
             log("Housenumber " + segmentHouseNumber + " could not be matched to segment via the API. Weird, but no blocker");
-            return;
+            continue;
           }
-          [ segment.primaryStreetId, ... segment.alternateStreetIds ].map(streetId => wmeSDK.DataModel.Streets.getById({ streetId: streetId }).name).forEach(streetName => {
+          let streetNamesList = await Promise.all([ segment.primaryStreetId, ... segment.alternateStreetIds ].map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId })).name));
+          streetNamesList.forEach(streetName => {
             if (!streetNumbers.has(streetName.toLowerCase())) {
               streetNumbers.set(streetName.toLowerCase(), new Set());
             }
             streetNumbers.get(streetName.toLowerCase()).add(simplifyNumber(houseNumber));
           });
-        });
+        }
       } else if (eventData.dataModelName == "streets") {
-        eventData.objectIds.map(streetId => wmeSDK.DataModel.Streets.getById({ streetId: streetId })).filter(x => x).forEach(street => streetNames.add(street.name.toLowerCase()));
+        let streets = await Promise.all(eventData.objectIds.map(async (streetId) => await wmeSDK.DataModel.Streets.getById({ streetId: streetId })));
+        streets.filter(x => x).forEach(street => streetNames.add(street.name.toLowerCase()));
       }
-      wmeSDK.Map.redrawLayer({ layerName: LAYER_NAME });
+      await wmeSDK.Map.redrawLayer({ layerName: LAYER_NAME });
     }
   });
   wmeSDK.Events.on({
     eventName: "wme-data-model-objects-removed",
-    eventHandler: (eventData) => {
+    eventHandler: async (eventData) => {
       if (eventData.dataModelName == "segmentHouseNumbers") {
-        eventData.objectIds.forEach(segmentHouseNumber => {
+        for (let segmentHouseNumber of eventData.objectIds) {
           // Ignore IDs received when removing a house number
           if (Number.isInteger(segmentHouseNumber)) {
-            return;
+            continue;
           }
           let segmentId = segmentHouseNumber.substring(0, segmentHouseNumber.indexOf("/"));
           let houseNumber = simplifyNumber(segmentHouseNumber.substring(segmentId.length + 1));
-          let segment = wmeSDK.DataModel.Segments.getById({ segmentId: Number(segmentId) });
+          let segment = await wmeSDK.DataModel.Segments.getById({ segmentId: Number(segmentId) });
           if (!segment) {
             log("Housenumber " + segmentHouseNumber + " could not be matched to segment via the API. Weird, but no blocker");
-            return;
+            continue;
           }
-          [ segment.primaryStreetId, ... segment.alternateStreetIds ].map(streetId => wmeSDK.DataModel.Streets.getById({ streetId: streetId })?.name).forEach(streetName => {
+          let streetNamesList = await Promise.all([ segment.primaryStreetId, ... segment.alternateStreetIds ].map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId }))?.name));
+          streetNamesList.forEach(streetName => {
             if (streetName == null || !streetNumbers.has(streetName.toLowerCase())) {
               return;
             }
@@ -576,29 +582,31 @@ function init() {
               streetNumbers.delete(streetName.toLowerCase());
             }
           });
-        });
+        }
       } else if (eventData.dataModelName == "streets") {
-        eventData.objectIds.map(streetId => wmeSDK.DataModel.Streets.getById({ streetId: streetId })).filter(x => x).forEach(street => streetNames.delete(street.name.toLowerCase()));
+        let streets = await Promise.all(eventData.objectIds.map(async (streetId) => await wmeSDK.DataModel.Streets.getById({ streetId: streetId })));
+        streets.filter(x => x).forEach(street => streetNames.delete(street.name.toLowerCase()));
       }
     }
   });
   updateLayer();
 }
 
-function updateLayer() {
-  if (!wmeSDK.Map.isLayerVisible({ layerName: "house_numbers"}) || wmeSDK.Map.getZoomLevel() < 19) {
-    wmeSDK.Map.setLayerVisibility({ layerName: LAYER_NAME, visibility: false });
+async function updateLayer() {
+  if (!await wmeSDK.Map.isLayerVisible({ layerName: "house_numbers"}) || await wmeSDK.Map.getZoomLevel() < 19) {
+    await wmeSDK.Map.setLayerVisibility({ layerName: LAYER_NAME, visibility: false });
     return;
-  } else if (wmeSDK.Map.isLayerVisible({ layerName: "house_numbers"}) && wmeSDK.Map.getZoomLevel() >= 19 && !wmeSDK.Map.isLayerVisible({ layerName: LAYER_NAME})) {
-    wmeSDK.Map.setLayerVisibility({ layerName: LAYER_NAME, visibility: true });
+  } else if (await wmeSDK.Map.isLayerVisible({ layerName: "house_numbers"}) && await wmeSDK.Map.getZoomLevel() >= 19 && !await wmeSDK.Map.isLayerVisible({ layerName: LAYER_NAME})) {
+    await wmeSDK.Map.setLayerVisibility({ layerName: LAYER_NAME, visibility: true });
   }
   Messages.show('loading');
-  Repository.getExtentData(wmeSDK.Map.getMapExtent()).then((features) => {
+  let extent = await wmeSDK.Map.getMapExtent();
+  Repository.getExtentData(extent).then(async (features) => {
     if (features.length > 0) {
-      wmeSDK.Map.removeAllFeaturesFromLayer({
+      await wmeSDK.Map.removeAllFeaturesFromLayer({
         layerName: LAYER_NAME
       });
-      wmeSDK.Map.addFeaturesToLayer({
+      await wmeSDK.Map.addFeaturesToLayer({
         layerName: LAYER_NAME,
         features: features
       });
@@ -609,7 +617,7 @@ function updateLayer() {
     if (selectedStreetNames.length > 0) {
       autocompleteFeatures = features.filter(feature => selectedStreetNames.includes(feature.properties.street.toLowerCase()) &&
                                              (!streetNumbers.has(feature.properties.street.toLowerCase()) || (streetNumbers.has(feature.properties.street.toLowerCase()) && !streetNumbers.get(feature.properties.street.toLowerCase()).has(simplifyNumber(feature.properties.number)))) &&
-                                             turf.booleanContains(turf.bboxPolygon(wmeSDK.Map.getMapExtent()), feature));
+                                             turf.booleanContains(turf.bboxPolygon(extent), feature));
       if (autocompleteFeatures.length > 0) {
         let params = new Map([
           ['.qhni-number', autocompleteFeatures.length],
@@ -627,10 +635,10 @@ function updateLayer() {
   });
 }
 
-function findNearestSegment(feature, matchName) {
-  let streetIds = wmeSDK.DataModel.Streets.getAll().filter(street => street.name.toLowerCase() == feature.properties.street.toLowerCase()).map(street => street.id);
+async function findNearestSegment(feature, matchName) {
+  let streetIds = (await wmeSDK.DataModel.Streets.getAll()).filter(street => street.name.toLowerCase() == feature.properties.street.toLowerCase()).map(street => street.id);
   if (!matchName || streetIds.length > 0) {
-    let nearestSegment = wmeSDK.DataModel.Segments.getAll()
+    let nearestSegment = (await wmeSDK.DataModel.Segments.getAll())
       .filter(segment => !matchName || streetIds.includes(segment.primaryStreetId) || streetIds.filter(streetId => segment.alternateStreetIds?.includes(streetId)).length > 0)
       .reduce((current, contender) => {
       contender.distance = turf.pointToLineDistance(feature.geometry, contender.geometry);
