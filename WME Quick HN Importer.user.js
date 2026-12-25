@@ -8,7 +8,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      geo.api.vlaanderen.be
-// @connect      geoservices-urbis.irisnet.be
+// @connect      geoservices-vector.irisnet.be
 // @connect      geoservices.wallonie.be
 // @connect      service.pdok.nl
 // @connect      storitve.eprostor.gov.si
@@ -265,7 +265,7 @@ Repository.addSource((left, bottom, right, top) => {
     return new Promise((resolve, reject) => resolve([]));
   }
   return httpRequest({
-    url: `https://geoservices-urbis.irisnet.be/geoserver/urbisvector/wfs?service=wfs&version=2.0.0&request=GetFeature&typeNames=urbisvector:AddressNumbers&outputFormat=application/json&srsName=EPSG:4326&bbox=${left},${bottom},${right},${top},EPSG:4326`
+    url: `https://geoservices-vector.irisnet.be/geoserver/urbisvector/wfs?service=wfs&version=2.0.0&request=GetFeature&typeNames=urbisvector:AddressNumbers&outputFormat=application/json&srsName=EPSG:4326&bbox=${left},${bottom},${right},${top},EPSG:4326`
   }, (response) => {
     let features = [];
     response.response.features?.forEach((feature) => {
