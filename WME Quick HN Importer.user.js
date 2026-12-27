@@ -206,7 +206,6 @@ let Repository = function() {
               });
               directory.delete(feature.id);
             });
-            // The indexes are coordinates, so the other entries may not shift
             delete col[yIndex];
           }
         });
