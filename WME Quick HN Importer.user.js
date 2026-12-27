@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Quick HN Importer
 // @namespace    http://www.wazebelgium.be/
-// @version      2.2.0
+// @version      2.2.1
 // @description  Quickly add house numbers based on open data sources of house numbers
 // @author       Tom 'Glodenox' Puttemans
 // @include      /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor.*$/
@@ -82,6 +82,10 @@ let Shortcut = function() {
       if (!nearestSegment) {
         nearestSegment = await findNearestSegment(feature, false);
       }
+      if (!nearestSegment) {
+        log("No segment found near " + feature.properties.street + " " + feature.properties.number + ", skipping");
+        continue;
+      }
       // Store house number
       await wmeSDK.DataModel.HouseNumbers.addHouseNumber({
         number: feature.properties.number,
@@ -146,7 +150,10 @@ let Repository = function() {
       let [ left, top ] = toCoord(x, y);
       let right = left + 0.01,
           bottom = top - 0.005;
-      Promise.all(sources.map(source => source(left, bottom, right, top))).then(newFeatureGroups => {
+      Promise.all(sources.map(source => Promise.resolve(source(left, bottom, right, top)).catch((error) => {
+        log("Error while loading data from a source: " + error);
+        return [];
+      }))).then(newFeatureGroups => {
         groups[x][y] = [];
         newFeatureGroups.forEach(newFeatures => newFeatures.forEach(newFeature => {
           groups[x][y].push(newFeature);
@@ -177,7 +184,7 @@ let Repository = function() {
           sanityLimit--;
           if (sanityLimit <= 0) {
             log("sanity limit reached while retrieving data");
-            return;
+            return features;
           }
           features = features.concat(await getData(x, y));
         }
@@ -467,6 +474,10 @@ async function init() {
       let nearestSegment = await findNearestSegment(feature, true);
       if (!nearestSegment) {
         nearestSegment = await findNearestSegment(feature, false);
+        if (!nearestSegment) {
+          log("No segment found near " + feature.properties.street + " " + feature.properties.number);
+          return;
+        }
         let nearestStreetName = (await wmeSDK.DataModel.Streets.getById({ streetId: nearestSegment.primaryStreetId }))?.name;
         if (!confirm(`Street name "${feature.properties.street}" could not be found. Do you want to add this number to "${nearestStreetName}"?`)) {
           return;
@@ -516,7 +527,7 @@ async function init() {
     } else {
       let streetIds = [];
       let segments = await Promise.all(segmentSelection.ids.map(async (segmentId) => await wmeSDK.DataModel.Segments.getById({ segmentId: segmentId })));
-      segments.filter(x => x).forEach((segment) => streetIds.push(segment.primaryStreetId, ...segment.alternateStreetIds));
+      segments.filter(x => x).forEach((segment) => streetIds.push(segment.primaryStreetId, ...(segment.alternateStreetIds ?? [])));
       let streetNamesList = await Promise.all(streetIds.filter(x => x).map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId }))?.name.toLowerCase()));
       selectedStreetNames = streetNamesList.filter(x => x);
     }
@@ -542,7 +553,7 @@ async function init() {
             log("Housenumber " + segmentHouseNumber + " could not be matched to segment via the API. Weird, but no blocker");
             continue;
           }
-          let streetNamesList = await Promise.all([ segment.primaryStreetId, ... segment.alternateStreetIds ].map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId })).name));
+          let streetNamesList = await Promise.all([ segment.primaryStreetId, ... (segment.alternateStreetIds ?? []) ].map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId })).name));
           streetNamesList.forEach(streetName => {
             if (!streetNumbers.has(streetName.toLowerCase())) {
               streetNumbers.set(streetName.toLowerCase(), new Set());
@@ -573,13 +584,14 @@ async function init() {
             log("Housenumber " + segmentHouseNumber + " could not be matched to segment via the API. Weird, but no blocker");
             continue;
           }
-          let streetNamesList = await Promise.all([ segment.primaryStreetId, ... segment.alternateStreetIds ].map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId }))?.name));
+          let streetNamesList = await Promise.all([ segment.primaryStreetId, ... (segment.alternateStreetIds ?? []) ].map(async (streetId) => (await wmeSDK.DataModel.Streets.getById({ streetId: streetId }))?.name));
           streetNamesList.forEach(streetName => {
             if (streetName == null || !streetNumbers.has(streetName.toLowerCase())) {
               return;
             }
-            streetNumbers.get(streetName.toLowerCase())?.delete(houseNumber);
-            if (streetNumbers.get(streetName.toLowerCase())?.delete(houseNumber).size == 0) {
+            let numbers = streetNumbers.get(streetName.toLowerCase());
+            numbers.delete(houseNumber);
+            if (numbers.size == 0) {
               streetNumbers.delete(streetName.toLowerCase());
             }
           });
@@ -651,7 +663,7 @@ async function findNearestSegment(feature, matchName) {
 }
 
 function simplifyNumber(number) {
-  return number.replace(/[\/-]/, "_").toLowerCase();
+  return number.replace(/[\/-]/g, "_").toLowerCase();
 }
 
 function cleanupName(name) {
@@ -711,7 +723,13 @@ function httpRequest(params, process) {
     let defaultParams = {
       method: "GET",
       responseType: 'json',
-      onload: response => resolve(process(response)),
+      onload: response => {
+        if (response.status < 200 || response.status >= 300) {
+          reject(new Error("HTTP " + response.status + " while requesting " + params.url));
+        } else {
+          resolve(process(response));
+        }
+      },
       onerror: error => reject(error)
     };
     Object.keys(params).forEach(param => defaultParams[param] = params[param]);
