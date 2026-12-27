@@ -197,7 +197,8 @@ let Repository = function() {
       let mapCenter = Object.values(await wmeSDK.Map.getMapCenter());
       groups.forEach((col, xIndex) => {
         col.forEach((row, yIndex) => {
-          if (turf.distance(toCoord(xIndex, yIndex), mapCenter) > 1) {
+          // Entries that are still loading are a Promise, those are left for a next time
+          if (row instanceof Array && turf.distance(toCoord(xIndex, yIndex), mapCenter) > 1) {
             row.forEach((feature) => {
               wmeSDK.Map.removeFeatureFromLayer({
                 layerName: LAYER_NAME,
@@ -205,12 +206,12 @@ let Repository = function() {
               });
               directory.delete(feature.id);
             });
-            col.splice(yIndex, 1);
-            if (col.length == 0) {
-              groups.splice(xIndex, 1);
-            }
+            delete col[yIndex];
           }
-        })
+        });
+        if (!col.some(() => true)) {
+          delete groups[xIndex];
+        }
       });
     },
     getFeatureById: (featureId) => directory.get(featureId),
